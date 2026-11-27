@@ -19,7 +19,7 @@ POWERSHELL = os.environ.get("WECHAT_TEST_POWERSHELL", "powershell.exe")
 POWERSHELL_ENV = {k: v for k, v in os.environ.items() if k.upper() != "PSMODULEPATH"}
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "organize.ps1"
-CATEGORIES = ["word", "excel", "ppt", "压缩包", "DWG", "PDF", "音频", "其他"]
+CATEGORIES = ["word", "excel", "ppt", "压缩包", "DWG", "PDF", "音频", "图片", "其他"]
 EXTENSIONS = {
     "word": ".doc .docx .docm .dot .dotx .dotm .wps .wpt",
     "excel": ".xls .xlsx .xlsm .xlsb .xlt .xltx .xltm .csv .et .ett",
@@ -28,11 +28,13 @@ EXTENSIONS = {
     "DWG": ".dwg",
     "PDF": ".pdf",
     "音频": ".mp3 .wav .flac .m4a .m4b .aac .ogg .opus .wma .amr .aif .aiff .ape .alac .mid .midi .silk",
-    "其他": ".png .yml .dxf",
+    "图片": ".jpg .png .gif .webp .svg .heic .avif .dng",
+    "其他": ".yml .dxf",
 }
 
 
-def run(root, apply=False, check=True, include_records=False, as_json=True, deduplicate=False, migrate_audio=False):
+def run(root, apply=False, check=True, include_records=False, as_json=True,
+        deduplicate=False, migrate_audio=False, inspect_extensions=False, category_map=None):
     args = [POWERSHELL, "-NoProfile", "-NonInteractive", "-File", str(SCRIPT), "-RootPath", str(root)]
     if as_json:
         args.append("-AsJson")
@@ -44,6 +46,10 @@ def run(root, apply=False, check=True, include_records=False, as_json=True, dedu
         args.append("-Deduplicate")
     if migrate_audio:
         args.append("-MigrateLegacyAudio")
+    if inspect_extensions:
+        args.append("-InspectExtensions")
+    if category_map is not None:
+        args.extend(["-CategoryMap", category_map])
     result = subprocess.run(args, capture_output=True, encoding="utf-8", env=POWERSHELL_ENV)
     if not check:
         return result
@@ -506,6 +512,50 @@ class OrganizerTests(unittest.TestCase):
         self.assertEqual(list(self.output.glob("移动记录_*.csv")), [legacy_csv])
         self.assertEqual(legacy_csv.read_bytes(), b"legacy audit")
         self.assertEqual(run(self.root)["FileCount"], 0)
+
+    def test_custom_category_scan_preview_move_and_report(self):
+        image = put(self.root / "一月" / "photo.HEIC", b"image")
+        project = put(self.root / "二月" / "scene.BLEND", b"project")
+        backup = put(self.root / "二月" / "scene.blend1", b"backup")
+        model = put(self.root / "model.STEP", b"model")
+        unknown = put(self.root / "unrecognized.xyzunknown", b"unknown")
+        keeper = put(self.output / "Blender" / "scene.BLEND", b"project")
+        legacy = put(self.output / "其他" / "old.png", b"legacy")
+        before = snapshot(self.root)
+
+        inspection = run(self.root, inspect_extensions=True)
+        self.assertTrue(inspection["Success"], inspection["Failures"])
+        self.assertEqual(inspection["ExistingFolders"], ["Blender"])
+        self.assertEqual({entry["Extension"]: entry["FileCount"] for entry in inspection["Extensions"]},
+                         {".blend": 1, ".blend1": 1, ".step": 1, ".xyzunknown": 1})
+        category_map = "Blender=.blend,.BLEND1;STEP模型=.step"
+        preview = run(self.root, category_map=category_map, deduplicate=True)
+        self.assertTrue(preview["Success"], preview["Failures"])
+        self.assertEqual(preview["CategoryCounts"]["Blender"], 2)
+        self.assertEqual(preview["DuplicateCount"], 1)
+        self.assertEqual(snapshot(self.root), before)
+
+        for invalid_map in ["Blender=.png", "../Outside=.blend", "Blender=.blend;CAD=.BLEND"]:
+            with self.subTest(invalid_map=invalid_map):
+                rejected = run(self.root, apply=True, check=False, category_map=invalid_map)
+                self.assertNotEqual(rejected.returncode, 0)
+        self.assertEqual(snapshot(self.root), before)
+
+        applied = run(self.root, apply=True, category_map=category_map)
+        self.assertTrue(applied["Success"], applied["Failures"])
+        self.assertEqual(applied["CategoryCounts"], preview["CategoryCounts"])
+        self.assertEqual(keeper.read_bytes(), b"project")
+        self.assertEqual((self.output / "Blender" / "scene (1).BLEND").read_bytes(), b"project")
+        self.assertEqual((self.output / "Blender" / backup.name).read_bytes(), b"backup")
+        self.assertEqual((self.output / "图片" / image.name).read_bytes(), b"image")
+        self.assertEqual((self.output / "STEP模型" / model.name).read_bytes(), b"model")
+        self.assertEqual((self.output / "其他" / unknown.name).read_bytes(), b"unknown")
+        self.assertFalse(project.exists())
+        self.assertEqual(legacy.read_bytes(), b"legacy")
+        inventory = {row["Folder"]: row["FileCount"] for row in applied["Inventory"]["Statistics"]}
+        self.assertEqual(inventory, {"图片": 1, "Blender": 3, "STEP模型": 1, "其他": 2})
+        report = Path(applied["ReportPath"]).read_text(encoding="utf-8-sig")
+        self.assertRegex(report, r"Blender\s+\|\s+3 个\s+\|")
 
     def test_only_txt_report_is_generated_without_csv_logs(self):
         put(self.root / "月份" / "用户数据.csv", b"name,value\nitem,1\n")

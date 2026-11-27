@@ -8,7 +8,9 @@ param(
     [switch]$Deduplicate,
     [switch]$MigrateLegacyAudio,
     [switch]$AsJson,
-    [switch]$IncludeRecords
+    [switch]$IncludeRecords,
+    [switch]$InspectExtensions,
+    [string]$CategoryMap
 )
 
 Set-StrictMode -Version Latest
@@ -20,7 +22,9 @@ $culture = [Globalization.CultureInfo]::InvariantCulture
 $issues = [Collections.Generic.List[object]]::new()
 $skippedLinks = [Collections.Generic.HashSet[string]]::new([StringComparer]::OrdinalIgnoreCase)
 $records = [Collections.Generic.List[object]]::new()
-$categories = @('word', 'excel', 'ppt', '压缩包', 'DWG', 'PDF', '音频', '其他')
+$builtInCategories = @('word', 'excel', 'ppt', '压缩包', 'DWG', 'PDF', '音频', '图片', '其他')
+$categories = $builtInCategories
+$extensionPattern = '^\.[a-zA-Z0-9][a-zA-Z0-9_+-]{0,31}$'
 $extensionGroups = [ordered]@{
     word = '.doc .docx .docm .dot .dotx .dotm .wps .wpt'
     excel = '.xls .xlsx .xlsm .xlsb .xlt .xltx .xltm .csv .et .ett'
@@ -29,6 +33,7 @@ $extensionGroups = [ordered]@{
     DWG = '.dwg'
     PDF = '.pdf'
     '音频' = '.mp3 .wav .flac .m4a .m4b .aac .ogg .opus .wma .amr .aif .aiff .ape .alac .mid .midi .silk'
+    '图片' = '.jpg .jpeg .jpe .jfif .png .gif .webp .bmp .dib .tif .tiff .svg .svgz .ico .heic .heif .avif .apng .jxl .dng .cr2 .cr3 .nef .arw .raf .orf .rw2'
 }
 $extensionMap = @{}
 foreach ($group in $extensionGroups.Keys) {
@@ -164,8 +169,8 @@ function Format-ReportTable([object[]]$Rows, [long]$TotalFiles, [string]$TotalSi
 }
 
 if ($ListAccounts) {
-    if ($Apply -or $Deduplicate -or $MigrateLegacyAudio -or -not [string]::IsNullOrWhiteSpace($RootPath)) {
-        throw '列出账号不能与 -Apply、-Deduplicate、-MigrateLegacyAudio 或 -RootPath 同时使用。'
+    if ($Apply -or $Deduplicate -or $MigrateLegacyAudio -or $InspectExtensions -or $CategoryMap -or -not [string]::IsNullOrWhiteSpace($RootPath)) {
+        throw '列出账号不能与 -Apply、-Deduplicate、-MigrateLegacyAudio、-InspectExtensions、-CategoryMap 或 -RootPath 同时使用。'
     }
     if ([string]::IsNullOrWhiteSpace($WechatBasePath)) {
         # Codex may run as a sandbox identity while USERPROFILE still identifies
@@ -252,6 +257,30 @@ if ([string]::IsNullOrWhiteSpace($RootPath)) {
     throw '未选择微信账号目录。请先用 -ListAccounts 列出账号并询问用户，再通过 -RootPath 指定完整的 msg\file 路径。'
 }
 
+if ($InspectExtensions -and ($Apply -or $Deduplicate -or $MigrateLegacyAudio -or $IncludeRecords -or $CategoryMap)) {
+    throw '扩展名扫描是独立的只读操作，仅使用 -RootPath 和可选的 -AsJson。'
+}
+if ($CategoryMap) {
+    $customCategories = @()
+    foreach ($rule in $CategoryMap.Split(';')) {
+        $parts = $rule.Split('=', 2)
+        $name = $parts[0].Trim()
+        if ($parts.Count -ne 2 -or $name -notmatch '^[\p{L}\p{Nd}][\p{L}\p{Nd} _()-]{0,63}$' -or
+            $name -match '^(CON|PRN|AUX|NUL|COM[0-9]|LPT[0-9])$' -or $name -in $builtInCategories -or $name -in $customCategories) {
+            throw "自定义分类名称无效、重复或与固定分类冲突：$name"
+        }
+        foreach ($value in $parts[1].Split(',')) {
+            $extension = $value.Trim().ToLowerInvariant()
+            if ($extension -notmatch $extensionPattern -or $extensionMap.ContainsKey($extension)) {
+                throw "自定义扩展名无效、重复或已属于固定分类：$extension"
+            }
+            $extensionMap[$extension] = $name
+        }
+        $customCategories += $name
+    }
+    $categories = @($builtInCategories | Where-Object { $_ -ne '其他' }) + $customCategories + @('其他')
+}
+
 if ($Deduplicate) { . (Join-Path $PSScriptRoot 'deduplicate.ps1') }
 $root = Get-NormalizedDirectoryPath $RootPath
 Assert-PlainDirectory $root -CheckParents
@@ -282,6 +311,37 @@ try {
     if (-not $acquired) { throw '此目录已有整理任务运行，请稍后重试。' }
 
     $incoming = @(Get-RegularFiles -Path $root -ExcludedDirectory $output | Sort-Object FullName)
+    if ($InspectExtensions) {
+        $unknown = @{}
+        foreach ($file in $incoming) {
+            $extension = $file.Extension.ToLowerInvariant()
+            if ($extension -match $extensionPattern -and -not $extensionMap.ContainsKey($extension)) {
+                $unknown[$extension] = 1 + [int]$unknown[$extension]
+            }
+        }
+        $existingFolders = @()
+        if (Test-Path -LiteralPath $output) {
+            try {
+                $existingFolders = @(Get-ChildItem -LiteralPath $output -Directory -Force |
+                    Where-Object { $_.Name -notin $builtInCategories -and -not ($_.Attributes -band [IO.FileAttributes]::ReparsePoint) } |
+                    Sort-Object Name | Select-Object -ExpandProperty Name)
+            } catch { Add-Issue 'InspectExtensions' $output $_.Exception.Message }
+        }
+        $extensions = @(foreach ($extension in ($unknown.Keys | Sort-Object)) {
+            [pscustomobject]@{ Extension = $extension; FileCount = $unknown[$extension] }
+        })
+        $inspection = [pscustomobject]@{
+            Mode = 'InspectExtensions'; Success = ($issues.Count -eq 0)
+            Extensions = $extensions; ExistingFolders = $existingFolders
+            SkippedLinks = @($skippedLinks); Failures = $issues.ToArray()
+        }
+        if ($AsJson) { $inspection | ConvertTo-Json -Depth 6 }
+        else {
+            foreach ($entry in $extensions) { '{0} | {1} 个' -f $entry.Extension, $entry.FileCount }
+            foreach ($issue in $issues) { '[{0}] {1}：{2}' -f $issue.Stage, $issue.Path, $issue.Message }
+        }
+        return
+    }
     $audioMigrations = @()
     $otherDirectory = Join-Path $output '其他'
     if ($MigrateLegacyAudio -and (Test-Path -LiteralPath $otherDirectory)) {
@@ -399,8 +459,8 @@ try {
         }
     }
     if ($Apply) {
-        # Non-recursive: a subdirectory, hidden file or a concurrent arrival prevents removal.
-        foreach ($category in $categories) {
+        # Non-recursive: keep custom directories and any built-in directory with children.
+        foreach ($category in $builtInCategories) {
             $directory = Join-Path $output $category
             if (-not (Test-Path -LiteralPath $directory)) { continue }
             try {

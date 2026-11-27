@@ -17,15 +17,23 @@ powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPa
 | `-MigrateLegacyAudio` | 额外将“整理归纳／其他”中的历史音频迁入“音频”；默认关闭，支持预览，不是只处理旧音频 |
 | `-IncludeRecords` | 输出逐文件明细；默认仅汇总和全部失败详情 |
 | `-AsJson` | 输出 JSON；省略则为可读文本 |
-| `-ListAccounts` | 只读发现账号，不能和 RootPath、Apply、Deduplicate、MigrateLegacyAudio 合用 |
+| `-InspectExtensions` | 只读汇总待整理文件中未匹配固定分类的扩展名，返回 `Extensions`（`Extension`、`FileCount`）和 `ExistingFolders`（已有非固定目录名）。配合 `-RootPath` 和可选的 `-AsJson` 使用 |
+| `-CategoryMap` | 本次自定义分类规则，格式为 `分类名=.扩展名,.扩展名;另一分类=.扩展名`，可用于预览或正式移动 |
+| `-ListAccounts` | 只读发现账号，单独使用，可配合 WechatBasePath 和 AsJson |
 | `-WechatBasePath` | 仅用于账号发现，指定一个 xwechat_files 根目录替代默认位置 |
 
 ```powershell
 # 发现候选账号
 powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -ListAccounts -AsJson
+# 只读扫描未匹配固定规则的扩展名
+powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -InspectExtensions -AsJson
+# 预览自定义分类。正式移动时加 -Apply
+powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -CategoryMap 'Blender=.blend,.blend1;STEP模型=.step,.stp' -AsJson
 # 可选旧音频迁移预览；确认迁移后在明确授权的调用中加 -Apply
 powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -MigrateLegacyAudio -AsJson
 ```
+
+自定义规则仅在本次运行生效。分类名以字母或数字开头，可包含空格、下划线、连字符和英文圆括号，最多 64 个字符。扩展名需带点，匹配时忽略大小写。固定分类和扩展名不可被覆盖，重复规则或无效名称会报错。正式移动时按需创建分类目录，报告统计包含自定义分类。
 
 默认仅在以下两个位置发现 `<账号>\msg\file`，不扫描下载文件内容：
 
@@ -47,7 +55,7 @@ powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPa
 | `Run.AudioMigrationCount` | 本次计划或成功迁移的旧音频数量，是本次总数的子集 |
 | `Inventory` | 预览为 null；正式返回 Statistics、TotalFiles、TotalSize、Complete，表示最终库存及其扫描完整性 |
 | `FileCount` | 本次扫描到的待处理文件数，含后来移动失败的文件 |
-| `CategoryCounts` | 八类计划／成功移动数量，包含零计数键 |
+| `CategoryCounts` | 九个固定分类和本次自定义分类的计划／成功移动数量，包含零计数键 |
 | `RenamedCount` / `FailedCount` | 本次计划或成功重命名数／移动失败数 |
 | `DuplicateCount` / `DuplicateSize` | 发现的重复副本数量／大小 |
 | `RecycledCount` / `RecycledSize` / `RecycleFailedCount` | 实际回收数、大小、回收失败数 |
@@ -71,13 +79,15 @@ powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPa
 | `DWG` | `.dwg` |
 | `PDF` | `.pdf`（忽略扩展名大小写） |
 | `音频` | .mp3 .wav .flac .m4a .m4b .aac .ogg .opus .wma .amr .aif .aiff .ape .alac .mid .midi .silk |
-| `其他` | 其余文件，包括图片、YML 和无扩展名文件 |
+| `图片` | .jpg .jpeg .jpe .jfif .png .gif .webp .bmp .dib .tif .tiff .svg .svgz .ico .heic .heif .avif .apng .jxl .dng .cr2 .cr3 .nef .arw .raf .orf .rw2 |
+| 自定义分类 | 匹配本次 `-CategoryMap` 的扩展名，例如 Blender 工程 `.blend` |
+| `其他` | 其余文件，包括未识别的扩展名和无扩展名文件 |
 
 新文件扫描排除“整理归纳”，跳过链接。正式处理后仅非递归删除物理为空的内置分类目录；有子项就保留，不删自建目录、月份目录和历史 CSV，不生成 CSV 日志。
 
 库存统计扫描“整理归纳”下所有直接子文件夹中的递归文件，包含历史和自建分类，排除链接与目标根目录文件。无文件行不显示，零字节文件仍计数。各行与总计独立从原始字节按 1024 换算为 KB、MB、GB，保留两位小数。
 
-去重按分类和大小分组，再比 SHA-256；不同名同内容也算重复。同组按已有文件优先、创建时间、完整路径排序保留一份；显式迁移的旧音频仍算已有文件。默认不迁移时，历史音频仍归属于当前所在分类，不跨分类去重。
+去重覆盖固定分类和本次启用的自定义分类。先按分类和大小分组，再比 SHA-256，不同名同内容也算重复。同组按已有文件优先、创建时间、完整路径排序保留一份。显式迁移的旧音频仍算已有文件。默认不迁移时，历史音频仍归属于当前所在分类。
 
 ## 排障与开发
 
