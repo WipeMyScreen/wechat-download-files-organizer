@@ -6,15 +6,22 @@
 
 以 SKILL.md 所在目录为工作目录：
 
+优先使用 PowerShell 7，找不到时调用 Windows PowerShell 5.1。默认按现有策略运行。若 5.1 明确因执行策略拒载已安装的 organize.ps1，可询问一次：“是否允许在本次整理任务中，每次启动此脚本时临时放行？进程退出即失效。”仅在用户明确同意后，将下方初始化中的 `$policyArgs = @()` 替换为 `$policyArgs = @('-ExecutionPolicy', 'Bypass')`，并沿用本次选定的 5.1 引擎。若用户只授权单次调用，按其限定范围使用。
+
+Agent 在当前任务上下文中保留该选择。每次打开新终端，都重新设置工作目录、引擎和已选参数，再执行对应步骤；账号发现、扩展名检查、预览及经用户选择的正式操作均采用同一调用格式。新任务从默认策略开始。临时放行只涉及脚本启动，移动和去重仍按用户选择执行。若组织策略阻止运行，或错误源于目录访问权限，报告具体阻塞原因。
+
 ```powershell
-powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实 msg\file 完整路径>" -AsJson
+$engine = Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1 -ExpandProperty Source
+if (-not $engine) { $engine = 'powershell.exe' }
+$policyArgs = @()
+& $engine @policyArgs -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实 msg\file 完整路径>" -AsJson
 ```
 
 | 参数 | 用途 |
 |---|---|
 | `-Apply` | 正式移动；省略则只读预览，不创建目录或报告 |
 | `-Deduplicate` | 分析重复；与 `-Apply` 合用才回收重复副本 |
-| `-MigrateLegacyAudio` | 额外将“整理归纳／其他”中的历史音频迁入“音频”；默认关闭，支持预览，不是只处理旧音频 |
+| `-MigrateLegacyAudio` | 额外将“微信下载文件分类／其他”中的历史音频迁入“音频”；默认关闭，支持预览，不是只处理旧音频 |
 | `-IncludeRecords` | 输出逐文件明细；默认仅汇总和全部失败详情 |
 | `-AsJson` | 输出 JSON；省略则为可读文本 |
 | `-InspectExtensions` | 只读汇总待整理文件中未匹配固定分类的扩展名，返回 `Extensions`（`Extension`、`FileCount`）和 `ExistingFolders`（已有非固定目录名）。配合 `-RootPath` 和可选的 `-AsJson` 使用 |
@@ -24,13 +31,13 @@ powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPa
 
 ```powershell
 # 发现候选账号
-powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -ListAccounts -AsJson
+& $engine @policyArgs -NoProfile -NonInteractive -File "./scripts/organize.ps1" -ListAccounts -AsJson
 # 只读扫描未匹配固定规则的扩展名
-powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -InspectExtensions -AsJson
+& $engine @policyArgs -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -InspectExtensions -AsJson
 # 预览自定义分类。正式移动时加 -Apply
-powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -CategoryMap 'Blender=.blend,.blend1;STEP模型=.step,.stp' -AsJson
+& $engine @policyArgs -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -CategoryMap 'Blender=.blend,.blend1;STEP模型=.step,.stp' -AsJson
 # 可选旧音频迁移预览；确认迁移后在明确授权的调用中加 -Apply
-powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -MigrateLegacyAudio -AsJson
+& $engine @policyArgs -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPath "<真实目录>" -MigrateLegacyAudio -AsJson
 ```
 
 自定义规则仅在本次运行生效。分类名以字母或数字开头，可包含空格、下划线、连字符和英文圆括号，最多 64 个字符。扩展名需带点，匹配时忽略大小写。固定分类和扩展名不可被覆盖，重复规则或无效名称会报错。正式移动时按需创建分类目录，报告统计包含自定义分类。
@@ -83,9 +90,9 @@ powershell.exe -NoProfile -NonInteractive -File "./scripts/organize.ps1" -RootPa
 | 自定义分类 | 匹配本次 `-CategoryMap` 的扩展名，例如 Blender 工程 `.blend` |
 | `其他` | 其余文件，包括未识别的扩展名和无扩展名文件 |
 
-新文件扫描排除“整理归纳”，跳过链接。正式处理后仅非递归删除物理为空的内置分类目录；有子项就保留，不删自建目录、月份目录和历史 CSV，不生成 CSV 日志。
+新文件扫描排除“微信下载文件分类”和旧版“整理归纳”，跳过链接。正式处理后仅非递归删除物理为空的内置分类目录；有子项就保留，不删自建目录、月份目录和历史 CSV，不生成 CSV 日志。
 
-库存统计扫描“整理归纳”下所有直接子文件夹中的递归文件，包含历史和自建分类，排除链接与目标根目录文件。无文件行不显示，零字节文件仍计数。各行与总计独立从原始字节按 1024 换算为 KB、MB、GB，保留两位小数。
+库存统计扫描“微信下载文件分类”下所有直接子文件夹中的递归文件，包含历史和自建分类，排除链接与目标根目录文件。TXT 按文件夹总字节数降序排列。无文件行不显示，零字节文件仍计数。各行与总计独立从原始字节按 1024 换算为 KB、MB、GB，保留两位小数。
 
 去重覆盖固定分类和本次启用的自定义分类。先按分类和大小分组，再比 SHA-256，不同名同内容也算重复。同组按已有文件优先、创建时间、完整路径排序保留一份。显式迁移的旧音频仍算已有文件。默认不迁移时，历史音频仍归属于当前所在分类。
 

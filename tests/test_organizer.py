@@ -126,7 +126,7 @@ class OrganizerTests(unittest.TestCase):
         self.temp_path.mkdir()
         self.root = self.temp_path / "file"
         self.root.mkdir()
-        self.output = self.root / "整理归纳"
+        self.output = self.root / "微信下载文件分类"
 
     def make_symlink(self, *args, **kwargs):
         try:
@@ -279,7 +279,7 @@ class OrganizerTests(unittest.TestCase):
         selected = run(first.parents[1], apply=True)
         self.assertTrue(selected["Success"])
         self.assertTrue(second.exists())
-        self.assertFalse((second.parent / "整理归纳").exists())
+        self.assertFalse((second.parent / "微信下载文件分类").exists())
 
     def test_discovery_one_account_does_not_require_separate_selection(self):
         base = self.temp_path / "one-account"
@@ -288,7 +288,7 @@ class OrganizerTests(unittest.TestCase):
         self.assertEqual(result["CandidateCount"], 1)
         self.assertFalse(result["SelectionRequired"])
         self.assertTrue(source.exists())
-        self.assertFalse((source.parent / "整理归纳").exists())
+        self.assertFalse((source.parent / "微信下载文件分类").exists())
 
     def test_discovery_missing_or_empty_location_does_not_create_directories(self):
         missing = self.temp_path / "missing"
@@ -508,7 +508,7 @@ class OrganizerTests(unittest.TestCase):
         self.assertEqual(repeated["FileCount"], 0)
         self.assertEqual(repeated["Inventory"]["Statistics"], result["Inventory"]["Statistics"])
         self.assertEqual(repeated["ReportPath"], result["ReportPath"])
-        self.assertEqual(len(list(self.output.glob("整理统计.txt"))), 1)
+        self.assertEqual(len(list(self.output.glob("分类统计信息.txt"))), 1)
         self.assertEqual(list(self.output.glob("移动记录_*.csv")), [legacy_csv])
         self.assertEqual(legacy_csv.read_bytes(), b"legacy audit")
         self.assertEqual(run(self.root)["FileCount"], 0)
@@ -563,13 +563,13 @@ class OrganizerTests(unittest.TestCase):
         self.assertTrue(first["Success"])
         self.assertTrue((self.output / "excel" / "用户数据.csv").is_file())
         self.assertNotIn("LogPath", first)
-        self.assertEqual([p.name for p in self.output.iterdir() if p.is_file()], ["整理统计.txt"])
+        self.assertEqual([p.name for p in self.output.iterdir() if p.is_file()], ["分类统计信息.txt"])
         self.assertFalse(list(self.output.glob("移动记录_*.csv")))
         repeated = run(self.root, apply=True)
         self.assertTrue(repeated["Success"], repeated["Failures"])
         self.assertEqual(repeated["FileCount"], 0)
         self.assertEqual(first["Inventory"]["Statistics"], repeated["Inventory"]["Statistics"])
-        self.assertEqual([p.name for p in self.output.iterdir() if p.is_file()], ["整理统计.txt"])
+        self.assertEqual([p.name for p in self.output.iterdir() if p.is_file()], ["分类统计信息.txt"])
         self.assertFalse(list(self.output.glob("移动记录_*.csv")))
 
     def helper(self, body, **data):
@@ -850,6 +850,7 @@ $sink.Dispose()
         repeated = run(self.root, apply=True)
         self.assertTrue(repeated["Success"])
         changed_report = Path(repeated["ReportPath"]).read_text(encoding="utf-8-sig")
+        self.assertLess(changed_report.index("word"), changed_report.index("excel"))
         self.assertRegex(changed_report, r"总计\s+\|\s+2 个\s+\|\s+1\.00 MB")
         self.assertEqual(repeated["ReportPath"], result["ReportPath"])
 
@@ -991,7 +992,7 @@ $sink.Dispose()
             )
             self.assertNotEqual(result.returncode, 0)
             self.assertTrue(source.exists())
-            self.assertFalse((source.parent / "整理归纳").exists())
+            self.assertFalse((source.parent / "微信下载文件分类").exists())
         finally:
             link.unlink()
 

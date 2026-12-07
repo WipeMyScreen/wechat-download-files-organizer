@@ -69,7 +69,7 @@ function Add-Issue([string]$Stage, [string]$Path, [string]$Message) {
     $issues.Add([pscustomobject]@{ Stage = $Stage; Path = $Path; Message = $Message })
 }
 
-function Get-RegularFiles([string]$Path, [string]$ExcludedDirectory = '', [string]$Stage = 'Scan') {
+function Get-RegularFiles([string]$Path, [string[]]$ExcludedDirectory = @(), [string]$Stage = 'Scan') {
     $stack = [Collections.Generic.Stack[string]]::new()
     $stack.Push($Path)
     while ($stack.Count -gt 0) {
@@ -82,7 +82,7 @@ function Get-RegularFiles([string]$Path, [string]$ExcludedDirectory = '', [strin
             continue
         }
         foreach ($child in $children) {
-            if ($ExcludedDirectory -and $child.FullName.Equals($ExcludedDirectory, [StringComparison]::OrdinalIgnoreCase)) { continue }
+            if ($ExcludedDirectory -contains $child.FullName) { continue }
             if ($child.Attributes -band [IO.FileAttributes]::ReparsePoint) {
                 [void]$skippedLinks.Add($child.FullName)
                 continue
@@ -284,8 +284,8 @@ if ($CategoryMap) {
 if ($Deduplicate) { . (Join-Path $PSScriptRoot 'deduplicate.ps1') }
 $root = Get-NormalizedDirectoryPath $RootPath
 Assert-PlainDirectory $root -CheckParents
-$output = Join-Path $root '整理归纳'
-$reportPath = Join-Path $output '整理统计.txt'
+$output = Join-Path $root '微信下载文件分类'
+$reportPath = Join-Path $output '分类统计信息.txt'
 foreach ($directory in @($output) + @($categories | ForEach-Object { Join-Path $output $_ })) {
     if (Test-Path -LiteralPath $directory) { Assert-PlainDirectory $directory }
 }
@@ -310,7 +310,7 @@ try {
     try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
     if (-not $acquired) { throw '此目录已有整理任务运行，请稍后重试。' }
 
-    $incoming = @(Get-RegularFiles -Path $root -ExcludedDirectory $output | Sort-Object FullName)
+    $incoming = @(Get-RegularFiles -Path $root -ExcludedDirectory @($output, (Join-Path $root '整理归纳')) | Sort-Object FullName)
     if ($InspectExtensions) {
         $unknown = @{}
         foreach ($file in $incoming) {
@@ -501,7 +501,7 @@ try {
     $recycleFailedCount = @($issues | Where-Object Stage -eq 'Recycle').Count
     if ($Apply) {
         $timestampLine = '统计时间：{0}（北京时间）' -f (Get-BeijingTime)
-        $table = @(Format-ReportTable -Rows $statistics.ToArray() -TotalFiles $totalFiles -TotalSize (Format-FileSize $totalBytes) -MinimumWidth (Get-DisplayWidth $timestampLine))
+        $table = @(Format-ReportTable -Rows @($statistics | Sort-Object @{Expression='Bytes'; Descending=$true}, Folder) -TotalFiles $totalFiles -TotalSize (Format-FileSize $totalBytes) -MinimumWidth (Get-DisplayWidth $timestampLine))
         $outerDivider = '=' * (Get-DisplayWidth $table[0])
         $lines = [Collections.Generic.List[string]]::new()
         $lines.Add('微信文件整理统计')
